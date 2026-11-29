@@ -11,6 +11,7 @@ import TelemedicineScreen from './src/screens/TelemedicineScreen';
 import EducationScreen from './src/screens/EducationScreen';
 import WearablesScreen from './src/screens/WearablesScreen';
 import LoginScreen from './src/screens/LoginScreen';
+import RegisterScreen from './src/screens/RegisterScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
 import DoctorProfileScreen from './src/screens/DoctorProfileScreen';
 import ChatScreen from './src/screens/ChatScreen';
@@ -43,6 +44,7 @@ export default function App() {
               <Stack.Screen name="Education" component={EducationScreen} options={{ title: 'Education Hub' }} />
               <Stack.Screen name="Wearables" component={WearablesScreen} options={{ title: 'Wearables' }} />
               <Stack.Screen name="Login" component={LoginScreen} options={{ title: 'Sign In' }} />
+              <Stack.Screen name="Register" component={RegisterScreen} options={{ title: 'Sign Up' }} />
               <Stack.Screen name="Profile" component={ProfileScreen} options={{ title: 'My Profile' }} />
               <Stack.Screen name="DoctorProfile" component={DoctorProfileScreen} options={{ title: 'Doctor Profile' }} />
             </Stack.Navigator>

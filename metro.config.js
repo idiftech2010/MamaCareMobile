@@ -20,7 +20,9 @@ config.resolver = {
   sourceExts: [...config.resolver.sourceExts, 'ts', 'tsx', 'jsx'],
   extraNodeModules: new Proxy(
     {},
-    get: () => require.resolve + '/../',
+    {
+      get: () => require.resolve('../'),
+    },
   ),
 };
 

@@ -12,6 +12,7 @@ import {
   Platform,
 } from 'react-native';
 import { useAuth } from '../contexts/AuthContext';
+import Constants from 'expo-constants';
 
 interface Message {
   id: string;
@@ -20,7 +21,9 @@ interface Message {
   timestamp: Date;
 }
 
-const API_BASE_URL = 'https://mamacare-backend-n1z7.onrender.com/api';
+// Use localhost for local development, or deployed backend for production
+// For physical devices testing locally: replace 'localhost' with your machine's IP address (e.g., 192.168.x.x)
+const API_BASE_URL = process.env.REACT_APP_API_URL || Constants.expoConfig?.extra?.REACT_APP_API_URL || 'http://localhost:5000/api';
 
 const suggestedQuestions = [
   'What are warning signs I should watch for?',
@@ -211,7 +214,6 @@ export default function ChatScreen() {
               onChangeText={setInputText}
               multiline
               editable={!isLoading}
-              maxHeight={100}
             />
             <TouchableOpacity
               style={[

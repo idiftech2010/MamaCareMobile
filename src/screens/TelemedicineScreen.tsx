@@ -7,9 +7,12 @@ import {
   TouchableOpacity,
   Image,
   TextInput,
+  Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
+import { useAuth } from '../contexts/AuthContext';
+import { useLanguage } from '../contexts/LanguageContext';
 
 const doctors = [
   {
@@ -22,6 +25,10 @@ const doctors = [
     available: true,
     languages: ['English', 'Igbo'],
     nextAvailable: 'Today, 2:00 PM',
+    ethnicity: 'black',
+    consultationFee: 15000,
+    experience: 12,
+    education: 'MBBS, FWACS',
   },
   {
     id: '2',
@@ -33,6 +40,10 @@ const doctors = [
     available: true,
     languages: ['English', 'Arabic'],
     nextAvailable: 'Tomorrow, 10:00 AM',
+    ethnicity: 'arab',
+    consultationFee: 20000,
+    experience: 15,
+    education: 'MD, FACOG',
   },
   {
     id: '3',
@@ -44,6 +55,10 @@ const doctors = [
     available: true,
     languages: ['English', 'French'],
     nextAvailable: 'Today, 4:30 PM',
+    ethnicity: 'white',
+    consultationFee: 18000,
+    experience: 10,
+    education: 'MBChB, MRCOG',
   },
   {
     id: '4',
@@ -55,17 +70,187 @@ const doctors = [
     available: false,
     languages: ['English', 'Yoruba'],
     nextAvailable: 'Monday, 9:00 AM',
+    ethnicity: 'black',
+    consultationFee: 25000,
+    experience: 18,
+    education: 'MD, PhD',
   },
+];
+type Doctor = typeof doctors[number];
+
+const ethnicities = [
+  { value: 'all', label: 'All Ethnicities' },
+  { value: 'black', label: 'Black' },
+  { value: 'arab', label: 'Arab' },
+  { value: 'white', label: 'White' },
+  { value: 'asian', label: 'Asian' },
+];
+
+const specialties = [
+  { value: 'all', label: 'All Specialties' },
+  { value: 'Obstetrics & Gynecology', label: 'Obstetrics & Gynecology' },
+  { value: 'Maternal-Fetal Medicine', label: 'Maternal-Fetal Medicine' },
+  { value: 'Reproductive Endocrinology', label: 'Reproductive Endocrinology' },
 ];
 
 export default function TelemedicineScreen() {
   const navigation = useNavigation();
+  const { isAuthenticated } = useAuth();
+  const { t } = useLanguage();
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedEthnicity, setSelectedEthnicity] = useState('all');
+  const [selectedSpecialty, setSelectedSpecialty] = useState('all');
+  const [selectedDoctor, setSelectedDoctor] = useState<Doctor | null>(null);
+  const [bookingType, setBookingType] = useState('video');
+  const [preferredDate, setPreferredDate] = useState('');
+  const [reason, setReason] = useState('');
+  const [showFilters, setShowFilters] = useState(false);
 
-  const filteredDoctors = doctors.filter(d =>
-    d.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    d.specialty.toLowerCase().includes(searchQuery.toLowerCase())
+  const filteredDoctors = doctors.filter((doctor) => {
+    const matchesSearch =
+      doctor.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      doctor.specialty.toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesEthnicity = selectedEthnicity === 'all' || doctor.ethnicity === selectedEthnicity;
+    const matchesSpecialty = selectedSpecialty === 'all' || doctor.specialty === selectedSpecialty;
+    return matchesSearch && matchesEthnicity && matchesSpecialty;
+  });
+
+  const handleBookAppointment = (doctor: Doctor) => {
+    if (!isAuthenticated) {
+      Alert.alert('Login Required', 'Please login to book an appointment');
+      return;
+    }
+    setSelectedDoctor(doctor);
+  };
+
+  const handleSubmitBooking = () => {
+    if (!selectedDoctor) {
+      Alert.alert('Error', 'Select a doctor to book a consultation.');
+      return;
+    }
+
+    if (!preferredDate || !reason.trim()) {
+      Alert.alert('Error', 'Please choose a date and describe your reason for consultation.');
+      return;
+    }
+
+    Alert.alert(
+      'Booking Submitted',
+      `Your ${bookingType === 'video' ? 'video' : 'voice'} consultation request for ${selectedDoctor.name} has been submitted. We will confirm your booking soon.`,
+      [
+        { text: 'OK', onPress: () => {
+          setSelectedDoctor(null);
+          setPreferredDate('');
+          setReason('');
+        }}
+      ]
+    );
+  };
+
+  const renderDoctorCard = (doctor: Doctor) => (
+    <View key={doctor.id} style={styles.doctorCard}>
+      <Image source={{ uri: doctor.image }} style={styles.doctorImage} />
+      <View style={styles.doctorInfo}>
+        <Text style={styles.doctorName}>{doctor.name}</Text>
+        <Text style={styles.doctorSpecialty}>{doctor.specialty}</Text>
+        <View style={styles.doctorStats}>
+          <View style={styles.stat}>
+            <Ionicons name="star" size={14} color="#fbbf24" />
+            <Text style={styles.statText}>{doctor.rating}</Text>
+          </View>
+          <View style={styles.stat}>
+            <Ionicons name="chatbubbles" size={14} color="#666" />
+            <Text style={styles.statText}>{doctor.reviews}</Text>
+          </View>
+        </View>
+        <Text style={styles.doctorLanguages}>
+          Speaks: {doctor.languages.join(', ')}
+        </Text>
+        <Text style={styles.doctorFee}>
+          ₦{doctor.consultationFee.toLocaleString()}/consultation
+        </Text>
+        <View style={styles.doctorAvailability}>
+          <View style={[styles.availabilityIndicator, { backgroundColor: doctor.available ? '#22c55e' : '#ef4444' }]} />
+          <Text style={styles.availabilityText}>
+            {doctor.available ? 'Available' : 'Next: ' + doctor.nextAvailable}
+          </Text>
+        </View>
+        <TouchableOpacity
+          style={[styles.bookButton, !doctor.available && styles.bookButtonDisabled]}
+          onPress={() => handleBookAppointment(doctor)}
+          disabled={!doctor.available}
+        >
+          <Text style={styles.bookButtonText}>
+            {doctor.available ? 'Book Consultation' : 'Not Available'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+    </View>
   );
+
+  if (selectedDoctor) {
+    return (
+      <ScrollView style={styles.container}>
+        <View style={styles.bookingHeader}>
+          <TouchableOpacity onPress={() => setSelectedDoctor(null)}>
+            <Ionicons name="arrow-back" size={24} color="#333" />
+          </TouchableOpacity>
+          <Text style={styles.bookingTitle}>Book Consultation</Text>
+        </View>
+
+        <View style={styles.doctorSummary}>
+          <Image source={{ uri: selectedDoctor.image }} style={styles.summaryImage} />
+          <View style={styles.summaryInfo}>
+            <Text style={styles.summaryName}>{selectedDoctor.name}</Text>
+            <Text style={styles.summarySpecialty}>{selectedDoctor.specialty}</Text>
+            <Text style={styles.summaryFee}>₦{selectedDoctor.consultationFee.toLocaleString()}</Text>
+          </View>
+        </View>
+
+        <View style={styles.bookingForm}>
+          <Text style={styles.formTitle}>Consultation Type</Text>
+          <View style={styles.typeSelector}>
+            <TouchableOpacity
+              style={[styles.typeOption, bookingType === 'video' && styles.typeOptionSelected]}
+              onPress={() => setBookingType('video')}
+            >
+              <Ionicons name="videocam" size={20} color={bookingType === 'video' ? '#f08080' : '#666'} />
+              <Text style={[styles.typeText, bookingType === 'video' && styles.typeTextSelected]}>Video Call</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.typeOption, bookingType === 'voice' && styles.typeOptionSelected]}
+              onPress={() => setBookingType('voice')}
+            >
+              <Ionicons name="call" size={20} color={bookingType === 'voice' ? '#f08080' : '#666'} />
+              <Text style={[styles.typeText, bookingType === 'voice' && styles.typeTextSelected]}>Voice Call</Text>
+            </TouchableOpacity>
+          </View>
+
+          <Text style={styles.formTitle}>Preferred Date & Time</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="e.g., Tomorrow at 2:00 PM"
+            value={preferredDate}
+            onChangeText={setPreferredDate}
+          />
+
+          <Text style={styles.formTitle}>Reason for Consultation</Text>
+          <TextInput
+            style={[styles.input, styles.textArea]}
+            placeholder="Describe your symptoms or concerns..."
+            value={reason}
+            onChangeText={setReason}
+            multiline
+            numberOfLines={4}
+          />
+
+          <TouchableOpacity style={styles.submitButton} onPress={handleSubmitBooking}>
+            <Text style={styles.submitButtonText}>Submit Booking Request</Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    );
+  }
 
   return (
     <View style={styles.container}>
@@ -82,7 +267,48 @@ export default function TelemedicineScreen() {
           value={searchQuery}
           onChangeText={setSearchQuery}
         />
+        <TouchableOpacity onPress={() => setShowFilters(!showFilters)}>
+          <Ionicons name="filter" size={20} color="#f08080" />
+        </TouchableOpacity>
       </View>
+
+      {showFilters && (
+        <View style={styles.filtersContainer}>
+          <View style={styles.filterRow}>
+            <Text style={styles.filterLabel}>Ethnicity:</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {ethnicities.map((ethnicity) => (
+                <TouchableOpacity
+                  key={ethnicity.value}
+                  style={[styles.filterChip, selectedEthnicity === ethnicity.value && styles.filterChipSelected]}
+                  onPress={() => setSelectedEthnicity(ethnicity.value)}
+                >
+                  <Text style={[styles.filterChipText, selectedEthnicity === ethnicity.value && styles.filterChipTextSelected]}>
+                    {ethnicity.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </View>
+
+          <View style={styles.filterRow}>
+            <Text style={styles.filterLabel}>Specialty:</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {specialties.map((specialty) => (
+                <TouchableOpacity
+                  key={specialty.value}
+                  style={[styles.filterChip, selectedSpecialty === specialty.value && styles.filterChipSelected]}
+                  onPress={() => setSelectedSpecialty(specialty.value)}
+                >
+                  <Text style={[styles.filterChipText, selectedSpecialty === specialty.value && styles.filterChipTextSelected]}>
+                    {specialty.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </View>
+        </View>
+      )}
 
       <ScrollView showsVerticalScrollIndicator={false}>
         <View style={styles.featuresContainer}>
@@ -90,55 +316,26 @@ export default function TelemedicineScreen() {
             <View style={[styles.featureIcon, { backgroundColor: '#f0808020' }]}>
               <Ionicons name="videocam" size={24} color="#f08080" />
             </View>
-            <Text style={styles.featureText}>Video</Text>
+            <Text style={styles.featureText}>Video Consultations</Text>
           </View>
           <View style={styles.featureItem}>
             <View style={[styles.featureIcon, { backgroundColor: '#4ade8020' }]}>
               <Ionicons name="chatbubbles" size={24} color="#4ade80" />
             </View>
-            <Text style={styles.featureText}>Chat</Text>
+            <Text style={styles.featureText}>24/7 Chat Support</Text>
           </View>
           <View style={styles.featureItem}>
             <View style={[styles.featureIcon, { backgroundColor: '#fbbf2420' }]}>
               <Ionicons name="calendar" size={24} color="#fbbf24" />
             </View>
-            <Text style={styles.featureText}>Book</Text>
+            <Text style={styles.featureText}>Easy Scheduling</Text>
           </View>
         </View>
 
-        <Text style={styles.sectionTitle}>Our Doctors</Text>
-
-        {filteredDoctors.map((doctor) => (
-          <TouchableOpacity
-            key={doctor.id}
-            style={styles.doctorCard}
-            onPress={() => (navigation as any).navigate('DoctorProfile', { doctorId: doctor.id })}          >
-            <Image source={{ uri: doctor.image }} style={styles.doctorImage} />
-            <View style={styles.doctorInfo}>
-              <View style={styles.doctorHeader}>
-                <Text style={styles.doctorName}>{doctor.name}</Text>
-                <View style={[styles.availabilityBadge, { backgroundColor: doctor.available ? '#22c55e20' : '#f59e0b20' }]}>
-                  <Text style={[styles.availabilityText, { color: doctor.available ? '#22c55e' : '#f59e0b' }]}>
-                    {doctor.available ? 'Available' : 'Busy'}
-                  </Text>
-                </View>
-              </View>
-              <Text style={styles.doctorSpecialty}>{doctor.specialty}</Text>
-              <View style={styles.doctorMeta}>
-                <View style={styles.ratingContainer}>
-                  <Ionicons name="star" size={14} color="#fbbf24" />
-                  <Text style={styles.ratingText}>{doctor.rating}</Text>
-                  <Text style={styles.reviewsText}>({doctor.reviews})</Text>
-                </View>
-                <Text style={styles.languagesText}>{doctor.languages.join(', ')}</Text>
-              </View>
-              <View style={styles.nextAvailable}>
-                <Ionicons name="time-outline" size={14} color="#666" />
-                <Text style={styles.nextAvailableText}>Next: {doctor.nextAvailable}</Text>
-              </View>
-            </View>
-          </TouchableOpacity>
-        ))}
+        <View style={styles.doctorsSection}>
+          <Text style={styles.sectionTitle}>Available Doctors ({filteredDoctors.length})</Text>
+          {filteredDoctors.map(renderDoctorCard)}
+        </View>
       </ScrollView>
     </View>
   );
@@ -170,125 +367,287 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
     margin: 16,
     paddingHorizontal: 16,
+    paddingVertical: 12,
     borderRadius: 12,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 2,
+    elevation: 2,
   },
   searchIcon: {
-    marginRight: 8,
+    marginRight: 12,
   },
   searchInput: {
     flex: 1,
-    paddingVertical: 14,
     fontSize: 16,
+    color: '#333',
+  },
+  filtersContainer: {
+    backgroundColor: '#fff',
+    marginHorizontal: 16,
+    marginBottom: 8,
+    padding: 16,
+    borderRadius: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 2,
+    elevation: 2,
+  },
+  filterRow: {
+    marginBottom: 12,
+  },
+  filterLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 8,
+  },
+  filterChip: {
+    backgroundColor: '#f5f5f5',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 20,
+    marginRight: 8,
+  },
+  filterChipSelected: {
+    backgroundColor: '#f08080',
+  },
+  filterChipText: {
+    fontSize: 12,
+    color: '#666',
+  },
+  filterChipTextSelected: {
+    color: '#fff',
   },
   featuresContainer: {
     flexDirection: 'row',
     justifyContent: 'space-around',
-    paddingHorizontal: 16,
-    marginBottom: 20,
+    padding: 16,
   },
   featureItem: {
     alignItems: 'center',
   },
   featureIcon: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    justifyContent: 'center',
+    width: 50,
+    height: 50,
+    borderRadius: 25,
     alignItems: 'center',
+    justifyContent: 'center',
     marginBottom: 8,
   },
   featureText: {
     fontSize: 12,
     color: '#666',
+    textAlign: 'center',
+  },
+  doctorsSection: {
+    padding: 16,
   },
   sectionTitle: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#343434',
-    marginHorizontal: 16,
-    marginBottom: 12,
+    fontSize: 20,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 16,
   },
   doctorCard: {
-    flexDirection: 'row',
     backgroundColor: '#fff',
-    marginHorizontal: 16,
+    borderRadius: 12,
+    padding: 16,
     marginBottom: 12,
-    borderRadius: 16,
-    overflow: 'hidden',
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 2,
+    elevation: 2,
   },
   doctorImage: {
-    width: 100,
-    height: 130,
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    marginBottom: 12,
   },
   doctorInfo: {
     flex: 1,
-    padding: 12,
-  },
-  doctorHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
   },
   doctorName: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#343434',
-  },
-  availabilityBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 12,
-  },
-  availabilityText: {
-    fontSize: 10,
+    fontSize: 18,
     fontWeight: '600',
+    color: '#333',
+    marginBottom: 4,
   },
   doctorSpecialty: {
-    fontSize: 13,
-    color: '#f08080',
-    marginTop: 2,
+    fontSize: 14,
+    color: '#666',
+    marginBottom: 8,
   },
-  doctorMeta: {
+  doctorStats: {
     flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 8,
+    gap: 16,
+    marginBottom: 8,
   },
-  ratingContainer: {
+  stat: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
   },
-  ratingText: {
-    fontSize: 13,
+  statText: {
+    fontSize: 14,
+    color: '#666',
+  },
+  doctorLanguages: {
+    fontSize: 12,
+    color: '#666',
+    marginBottom: 4,
+  },
+  doctorFee: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#f08080',
+    marginBottom: 8,
+  },
+  doctorAvailability: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  availabilityIndicator: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    marginRight: 8,
+  },
+  availabilityText: {
+    fontSize: 12,
+    color: '#666',
+  },
+  bookButton: {
+    backgroundColor: '#f08080',
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  bookButtonDisabled: {
+    backgroundColor: '#ccc',
+  },
+  bookButtonText: {
+    color: '#fff',
+    fontSize: 14,
     fontWeight: '600',
   },
-  reviewsText: {
-    fontSize: 12,
-    color: '#666',
-  },
-  languagesText: {
-    fontSize: 12,
-    color: '#666',
-    marginLeft: 12,
-  },
-  nextAvailable: {
+  bookingHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 8,
-    gap: 4,
+    padding: 16,
+    backgroundColor: '#fff',
+    borderBottomWidth: 1,
+    borderBottomColor: '#e5e5e5',
   },
-  nextAvailableText: {
-    fontSize: 12,
+  bookingTitle: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#333',
+    marginLeft: 16,
+  },
+  doctorSummary: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 16,
+    backgroundColor: '#fff',
+    margin: 16,
+    borderRadius: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 2,
+    elevation: 2,
+  },
+  summaryImage: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    marginRight: 16,
+  },
+  summaryInfo: {
+    flex: 1,
+  },
+  summaryName: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 4,
+  },
+  summarySpecialty: {
+    fontSize: 14,
     color: '#666',
+    marginBottom: 4,
+  },
+  summaryFee: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#f08080',
+  },
+  bookingForm: {
+    padding: 16,
+  },
+  formTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 8,
+    marginTop: 16,
+  },
+  typeSelector: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  typeOption: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#e5e5e5',
+    gap: 8,
+  },
+  typeOptionSelected: {
+    borderColor: '#f08080',
+    backgroundColor: '#f0808010',
+  },
+  typeText: {
+    fontSize: 14,
+    color: '#666',
+  },
+  typeTextSelected: {
+    color: '#f08080',
+    fontWeight: '600',
+  },
+  input: {
+    backgroundColor: '#fff',
+    borderRadius: 8,
+    padding: 12,
+    fontSize: 16,
+    borderWidth: 1,
+    borderColor: '#e5e5e5',
+  },
+  textArea: {
+    height: 80,
+    textAlignVertical: 'top',
+  },
+  submitButton: {
+    backgroundColor: '#f08080',
+    paddingVertical: 14,
+    borderRadius: 8,
+    alignItems: 'center',
+    marginTop: 24,
+  },
+  submitButtonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '600',
   },
 });

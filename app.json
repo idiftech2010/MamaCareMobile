@@ -42,7 +42,7 @@
             "minSdkVersion": 24
           },
           "ios": {
-            "deploymentTarget": "13.0"
+            "deploymentTarget": "13.4"
           }
         }
       ]
@@ -50,7 +50,8 @@
     "extra": {
       "eas": {
         "projectId": "72079760-d46e-4d3a-8f5a-a069e65dcc3d"
-      }
+      },
+      "REACT_APP_API_URL": "https://mamacare-backend-n1z7.onrender.com/api"
     }
   }
 }
