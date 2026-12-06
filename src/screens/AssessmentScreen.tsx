@@ -14,7 +14,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import Constants from 'expo-constants';
-import { shareAssessmentReport } from '../lib/assessmentReport';
+import { shareAssessmentReport, shareStageRiskReport } from '../lib/assessmentReport';
+import { getAssessmentStage, getHighestScreeningLevel, summarizePregnancyStageRisks } from '../lib/pregnancyRiskSummary';
 
 const { width } = Dimensions.get('window');
 // Use localhost for local development, or deployed backend for production
@@ -41,7 +42,13 @@ interface RiskResultData {
 
 interface PreviousPregnancyHistory {
   previousMultiplePregnancy: boolean | null;
+  gravida?: number | null;
+  para?: number | null;
+  liveBirths?: number | null;
+  pregnancyLosses?: number | null;
+  previousCesareanSections?: number | null;
   outcomes: string[];
+  deliveryMethods: string[];
   complications: string[];
   unknown: boolean;
   previousPregnancyOutcomeCode?: number;
@@ -49,17 +56,20 @@ interface PreviousPregnancyHistory {
 
 interface RiskResult {
   id?: string;
+  userId: string;
   result: RiskResultData;
   pregnancyWeek?: number;
+  careStage?: 'antenatal' | 'delivery' | 'postpartum';
+  postpartumDay?: number;
   symptoms?: string[];
   notes?: string;
   timestamp: string;
-  userId?: string;
   vitals?: {
     age: number;
     systolicBP: number;
     diastolicBP: number;
     bloodSugar: number;
+    bloodSugarUnit?: string;
     bodyTemp: number;
     heartRate: number;
   };
@@ -67,8 +77,14 @@ interface RiskResult {
   previousPregnancyOutcomeCode?: number;
 }
 
-const outcomeOptions = ['Previous multiple pregnancy', 'Previous pregnancy with multiple births', 'Previous pregnancy outcome unknown'];
-const complicationOptions = ['pre-eclampsia', 'gestational hypertension', 'gestational diabetes', 'postpartum haemorrhage', 'preterm birth', 'No known previous complication'];
+const outcomeOptions = ['No previous pregnancy', 'Previous pregnancy with no reported complication', 'Live birth', 'Stillbirth', 'Neonatal death', 'Miscarriage', 'Recurrent miscarriage', 'Termination of pregnancy', 'Termination for medical or fetal reason', 'Ectopic pregnancy', 'Molar pregnancy', 'Pregnancy loss, outcome unspecified', 'Previous multiple pregnancy', 'Previous pregnancy with multiple births', 'Previous pregnancy outcome unknown'];
+const deliveryMethodOptions = ['No previous delivery', 'Spontaneous vaginal delivery', 'Assisted vaginal delivery', 'Caesarean section', 'Emergency Caesarean section', 'Elective Caesarean section', 'Instrumental delivery', 'Delivery method unknown'];
+const complicationOptions = ['pre-eclampsia', 'gestational hypertension', 'eclampsia', 'gestational diabetes', 'postpartum haemorrhage', 'antepartum haemorrhage', 'preterm birth', 'premature rupture of membranes', 'fetal growth restriction', 'small-for-gestational-age baby', 'placental abruption', 'placenta previa', 'anaemia in pregnancy', 'maternal infection', 'obstructed labour', 'prolonged labour', 'birth trauma', 'ICU admission during pregnancy or childbirth', 'maternal near-miss event', 'blood transfusion', 'uterine surgery', 'pregnancy complication, other', 'No known previous complication', 'Unknown previous pregnancy history'];
+const stageOptions: Array<{ value: 'antenatal' | 'delivery' | 'postpartum'; label: string }> = [
+  { value: 'antenatal', label: 'Pregnancy care' },
+  { value: 'delivery', label: 'Delivery care' },
+  { value: 'postpartum', label: 'Postpartum care' },
+];
 
 const symptomsList = [
   'Headache',
@@ -85,14 +101,17 @@ const symptomsList = [
 ];
 
 export default function AssessmentScreen() {
-  const { isAuthenticated, getToken } = useAuth();
+  const { isAuthenticated, getToken, user } = useAuth();
   const { t } = useLanguage();
+  const hasClinicalRecordAccess = ['admin', 'superadmin', 'clinician', 'data_entry'].includes(user?.role || '');
   const [isAssessing, setIsAssessing] = useState(false);
   const [riskResult, setRiskResult] = useState<RiskResult | null>(null);
   const [pastAssessments, setPastAssessments] = useState<RiskResult[]>([]);
+  const [patients, setPatients] = useState<Array<{ id: string; patientId?: string; name: string }>>([]);
+  const [selectedPatientId, setSelectedPatientId] = useState('');
   const [selectedSymptoms, setSelectedSymptoms] = useState<string[]>([]);
   const [additionalNotes, setAdditionalNotes] = useState('');
-  const [previousPregnancyHistory, setPreviousPregnancyHistory] = useState<PreviousPregnancyHistory>({ previousMultiplePregnancy: null, outcomes: [], complications: [], unknown: false });
+  const [previousPregnancyHistory, setPreviousPregnancyHistory] = useState<PreviousPregnancyHistory>({ previousMultiplePregnancy: null, gravida: null, para: null, liveBirths: null, pregnancyLosses: null, previousCesareanSections: null, outcomes: [], deliveryMethods: [], complications: [], unknown: false });
   const [activeTab, setActiveTab] = useState<'assessment' | 'history'>('assessment');
   const [formData, setFormData] = useState({
     age: '',
@@ -103,6 +122,8 @@ export default function AssessmentScreen() {
     bodyTemp: '',
     heartRate: '',
     pregnancyWeek: '',
+    careStage: 'antenatal' as 'antenatal' | 'delivery' | 'postpartum',
+    postpartumDay: '',
   });
 
   // Fetch past assessments on mount
@@ -110,23 +131,40 @@ export default function AssessmentScreen() {
     if (isAuthenticated) {
       fetchPastAssessments();
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, user?.role]);
 
   const fetchPastAssessments = async () => {
     try {
       const token = getToken();
       if (!token) return;
 
-      const response = await fetch(`${API_BASE_URL}/risk-assessment/history`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        setPastAssessments(data);
+      if (hasClinicalRecordAccess) {
+        const [recordsResponse, patientsResponse] = await Promise.all([
+          fetch(`${API_BASE_URL}/clinical/records`, { headers: { Authorization: `Bearer ${token}` } }),
+          fetch(`${API_BASE_URL}/clinical/patients`, { headers: { Authorization: `Bearer ${token}` } }),
+        ]);
+        if (!recordsResponse.ok || !patientsResponse.ok) {
+          Alert.alert('Unable to load clinical records', 'Please try again or contact your administrator.');
+          return;
+        }
+        const records: RiskResult[] = await recordsResponse.json();
+        records.sort((left, right) => new Date(right.timestamp).getTime() - new Date(left.timestamp).getTime());
+        setPastAssessments(records);
+        setPatients(await patientsResponse.json());
+      } else {
+        const response = await fetch(`${API_BASE_URL}/risk-assessment/history`, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!response.ok) {
+          Alert.alert('Unable to load assessment history', 'Please try again.');
+          return;
+        }
+        const records: RiskResult[] = await response.json();
+        setPastAssessments(records);
       }
     } catch (error) {
       console.error('Error fetching past assessments:', error);
+      Alert.alert('Unable to load assessment history', 'Please check your connection and try again.');
     }
   };
 
@@ -148,6 +186,32 @@ export default function AssessmentScreen() {
       Alert.alert('Invalid data', 'Invalid data: Out of physiological range');
       return;
     }
+    if (formData.careStage === 'postpartum' && formData.postpartumDay !== '' && (!/^\d+$/.test(formData.postpartumDay) || Number(formData.postpartumDay) < 0)) {
+      Alert.alert('Invalid postpartum day', 'Enter a whole number of days since delivery, or leave it blank.');
+      return;
+    }
+    const historyCounts = [
+      previousPregnancyHistory.gravida,
+      previousPregnancyHistory.para,
+      previousPregnancyHistory.liveBirths,
+      previousPregnancyHistory.pregnancyLosses,
+      previousPregnancyHistory.previousCesareanSections,
+    ];
+    if (historyCounts.some(value => value !== null && value !== undefined && (!Number.isInteger(value) || value < 0))) {
+      Alert.alert('Invalid pregnancy history', 'Pregnancy and birth counts must be non-negative whole numbers.');
+      return;
+    }
+    const gravida = previousPregnancyHistory.gravida;
+    if (typeof gravida === 'number') {
+      if (typeof previousPregnancyHistory.para === 'number' && previousPregnancyHistory.para > gravida) {
+        Alert.alert('Invalid pregnancy history', 'Para cannot exceed Gravida.');
+        return;
+      }
+      if (historyCounts.slice(2).some(value => typeof value === 'number' && value > gravida)) {
+        Alert.alert('Invalid pregnancy history', 'Birth, loss, and Caesarean counts cannot exceed Gravida.');
+        return;
+      }
+    }
 
     setIsAssessing(true);
 
@@ -167,7 +231,9 @@ export default function AssessmentScreen() {
           bloodSugarUnit: formData.bloodSugarUnit,
           bodyTemp: parseFloat(formData.bodyTemp),
           heartRate: parseInt(formData.heartRate),
-          pregnancyWeek: formData.pregnancyWeek ? parseInt(formData.pregnancyWeek) : undefined,
+          pregnancyWeek: formData.careStage !== 'postpartum' && formData.pregnancyWeek ? parseInt(formData.pregnancyWeek) : undefined,
+          careStage: formData.careStage,
+          postpartumDay: formData.careStage === 'postpartum' && formData.postpartumDay ? parseInt(formData.postpartumDay) : undefined,
           symptoms: selectedSymptoms.filter(s => s !== 'None'),
           notes: additionalNotes,
           previousPregnancyHistory,
@@ -191,9 +257,57 @@ export default function AssessmentScreen() {
     }
   };
 
-  const toggleHistoryOption = (field: 'outcomes' | 'complications', option: string) => {
-    setPreviousPregnancyHistory(previous => ({ ...previous, unknown: option.includes('unknown') ? !previous.unknown : previous.unknown, [field]: previous[field].includes(option) ? previous[field].filter(value => value !== option) : [...previous[field], option] }));
+  const toggleHistoryOption = (field: 'outcomes' | 'deliveryMethods' | 'complications', option: string) => {
+    setPreviousPregnancyHistory(previous => {
+      const selected = previous[field].includes(option);
+      if (field === 'outcomes' && option === 'No previous pregnancy') {
+        if (selected) return { ...previous, outcomes: previous.outcomes.filter(value => value !== option) };
+        return { previousMultiplePregnancy: null, gravida: null, para: null, liveBirths: null, pregnancyLosses: null, previousCesareanSections: null, outcomes: [option], deliveryMethods: [], complications: [], unknown: false };
+      }
+
+      if (!selected && option.toLowerCase().includes('unknown')) {
+        return { previousMultiplePregnancy: null, gravida: null, para: null, liveBirths: null, pregnancyLosses: null, previousCesareanSections: null, outcomes: field === 'outcomes' ? [option] : [], deliveryMethods: field === 'deliveryMethods' ? [option] : [], complications: field === 'complications' ? [option] : [], unknown: true };
+      }
+
+      const updatedValues = selected
+        ? previous[field].filter(value => value !== option)
+        : [...previous[field].filter(value => !value.toLowerCase().includes('unknown')), option];
+      const outcomes = field === 'outcomes'
+        ? updatedValues
+        : previous.outcomes.filter(value => value !== 'No previous pregnancy' && !value.toLowerCase().includes('unknown'));
+      const deliveryMethods = field === 'deliveryMethods' ? updatedValues : previous.deliveryMethods.filter(value => !value.toLowerCase().includes('unknown'));
+      const complications = field === 'complications' ? updatedValues : previous.complications.filter(value => !value.toLowerCase().includes('unknown'));
+      const hadMultiplePregnancyOutcome = previous.outcomes.some(value => value === 'Previous multiple pregnancy' || value === 'Previous pregnancy with multiple births');
+      const hasMultiplePregnancyOutcome = outcomes.some(value => value === 'Previous multiple pregnancy' || value === 'Previous pregnancy with multiple births');
+      return {
+        ...previous,
+        [field]: updatedValues,
+        outcomes,
+        deliveryMethods,
+        complications,
+        previousMultiplePregnancy: hasMultiplePregnancyOutcome ? true : hadMultiplePregnancyOutcome ? null : previous.previousMultiplePregnancy,
+        unknown: [...outcomes, ...deliveryMethods, ...complications].some(value => value.toLowerCase().includes('unknown')),
+      };
+    });
   };
+
+  const updateHistoryCount = (field: 'gravida' | 'para' | 'liveBirths' | 'pregnancyLosses' | 'previousCesareanSections', value: string) => {
+    setPreviousPregnancyHistory(previous => {
+      const hasPreviousPregnancy = value !== '' && Number(value) > 0;
+      return {
+        ...previous,
+        [field]: value === '' ? null : Number(value),
+        outcomes: hasPreviousPregnancy
+          ? previous.outcomes.filter(item => item !== 'No previous pregnancy' && !item.toLowerCase().includes('unknown'))
+          : previous.outcomes,
+        deliveryMethods: hasPreviousPregnancy ? previous.deliveryMethods.filter(item => !item.toLowerCase().includes('unknown')) : previous.deliveryMethods,
+        complications: hasPreviousPregnancy ? previous.complications.filter(item => !item.toLowerCase().includes('unknown')) : previous.complications,
+        unknown: hasPreviousPregnancy ? false : previous.unknown,
+      };
+    });
+  };
+
+  const canEnterPreviousHistory = ['clinician', 'data_entry', 'admin', 'superadmin'].includes(user?.role || '');
 
   const toggleSymptom = (symptom: string) => {
     if (symptom === 'None') {
@@ -223,6 +337,36 @@ export default function AssessmentScreen() {
     return Math.max(0, 100 - riskScore);
   };
 
+  const visibleAssessments = hasClinicalRecordAccess && selectedPatientId
+    ? pastAssessments.filter(assessment => assessment.userId === selectedPatientId)
+    : pastAssessments;
+  const stageRiskSummaries = summarizePregnancyStageRisks(visibleAssessments);
+  const patientNames = patients.reduce<Record<string, string>>((names, patient) => {
+    names[patient.id] = patient.name;
+    return names;
+  }, {});
+  const patientLabel = (patientId?: string) => {
+    if (!patientId) return user?.name || 'Patient';
+    const patient = patients.find(item => item.id === patientId);
+    return patient ? `${patient.name} (${patient.patientId || patient.id})` : patientId;
+  };
+  const handleShareStageRiskSummary = async () => {
+    try {
+      await shareStageRiskReport(stageRiskSummaries, patientNames, selectedPatientId ? `${patientLabel(selectedPatientId)} Stage Risk Summary` : 'Longitudinal Stage Risk Summary');
+    } catch (error) {
+      console.error('Stage risk report error:', error);
+      Alert.alert('Unable to share report', 'Please try again.');
+    }
+  };
+  const handleShareAssessmentHistory = async (records: RiskResult[], name: string) => {
+    try {
+      await shareAssessmentReport(records, name);
+    } catch (error) {
+      console.error('Assessment report error:', error);
+      Alert.alert('Unable to share report', 'Please try again.');
+    }
+  };
+
   const renderAssessmentForm = () => (
     <ScrollView showsVerticalScrollIndicator={false}>
       {/* Vital Signs */}
@@ -239,16 +383,43 @@ export default function AssessmentScreen() {
               placeholder="Enter your age"
             />
           </View>
-          <View style={styles.inputGroup}>
-            <Text style={styles.label}>Pregnancy Week</Text>
-            <TextInput
-              style={styles.input}
-              value={formData.pregnancyWeek}
-              onChangeText={(text) => setFormData(prev => ({ ...prev, pregnancyWeek: text }))}
-              keyboardType="numeric"
-              placeholder="Current week"
-            />
+          <View style={[styles.inputGroup, { width: '100%' }]}>
+            <Text style={styles.label}>Stage of care</Text>
+            <View style={styles.stageOptions}>
+              {stageOptions.map(option => (
+                <TouchableOpacity
+                  key={option.value}
+                  style={[styles.symptomChip, formData.careStage === option.value && styles.symptomChipSelected]}
+                  onPress={() => setFormData(previous => ({ ...previous, careStage: option.value }))}
+                >
+                  <Text style={[styles.symptomText, formData.careStage === option.value && styles.symptomTextSelected]}>{option.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
           </View>
+          {formData.careStage !== 'postpartum' ? (
+            <View style={styles.inputGroup}>
+              <Text style={styles.label}>{formData.careStage === 'delivery' ? 'Weeks pregnant at delivery' : 'Pregnancy Week'}</Text>
+              <TextInput
+                style={styles.input}
+                value={formData.pregnancyWeek}
+                onChangeText={(text) => setFormData(prev => ({ ...prev, pregnancyWeek: text }))}
+                keyboardType="numeric"
+                placeholder={formData.careStage === 'delivery' ? 'Week at delivery' : 'Current week'}
+              />
+            </View>
+          ) : (
+            <View style={styles.inputGroup}>
+              <Text style={styles.label}>Days since delivery (optional)</Text>
+              <TextInput
+                style={styles.input}
+                value={formData.postpartumDay}
+                onChangeText={(text) => setFormData(prev => ({ ...prev, postpartumDay: text }))}
+                keyboardType="numeric"
+                placeholder="e.g. 7"
+              />
+            </View>
+          )}
           <View style={styles.inputGroup}>
             <Text style={styles.label}>Systolic BP (mmHg)</Text>
             <TextInput
@@ -312,11 +483,27 @@ export default function AssessmentScreen() {
       {/* Symptoms */}
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Previous Pregnancy Outcomes and Complications</Text>
-        <Text style={styles.sectionSubtitle}>Select any that apply. This is coded in the dataset as 0 to 3.</Text>
+        <Text style={styles.sectionSubtitle}>Select all known outcomes, delivery methods, and complications. This information supports screening and does not replace professional medical evaluation.</Text>
         <Text style={styles.label}>Outcomes</Text>
         <View style={styles.symptomsGrid}>{outcomeOptions.map(option => <TouchableOpacity key={option} style={[styles.symptomChip, previousPregnancyHistory.outcomes.includes(option) && styles.symptomChipSelected]} onPress={() => toggleHistoryOption('outcomes', option)}><Text style={[styles.symptomText, previousPregnancyHistory.outcomes.includes(option) && styles.symptomTextSelected]}>{option}</Text></TouchableOpacity>)}</View>
+        <Text style={[styles.label, { marginTop: 12 }]}>Previous delivery methods</Text>
+        <View style={styles.symptomsGrid}>{deliveryMethodOptions.map(option => <TouchableOpacity key={option} style={[styles.symptomChip, previousPregnancyHistory.deliveryMethods.includes(option) && styles.symptomChipSelected]} onPress={() => toggleHistoryOption('deliveryMethods', option)}><Text style={[styles.symptomText, previousPregnancyHistory.deliveryMethods.includes(option) && styles.symptomTextSelected]}>{option}</Text></TouchableOpacity>)}</View>
         <Text style={[styles.label, { marginTop: 12 }]}>Complications</Text>
         <View style={styles.symptomsGrid}>{complicationOptions.map(option => <TouchableOpacity key={option} style={[styles.symptomChip, previousPregnancyHistory.complications.includes(option) && styles.symptomChipSelected]} onPress={() => toggleHistoryOption('complications', option)}><Text style={[styles.symptomText, previousPregnancyHistory.complications.includes(option) && styles.symptomTextSelected]}>{option}</Text></TouchableOpacity>)}</View>
+        {canEnterPreviousHistory && <View style={styles.formGrid}>
+          {([['gravida', 'Gravida'], ['para', 'Para'], ['liveBirths', 'Previous live births'], ['pregnancyLosses', 'Previous pregnancy losses'], ['previousCesareanSections', 'Previous Caesarean sections']] as const).map(([field, label]) => (
+            <View key={field} style={styles.inputGroup}>
+              <Text style={styles.label}>{label}</Text>
+              <TextInput
+                style={styles.input}
+                value={previousPregnancyHistory[field] === null || previousPregnancyHistory[field] === undefined ? '' : String(previousPregnancyHistory[field])}
+                onChangeText={value => updateHistoryCount(field, value)}
+                keyboardType="numeric"
+                placeholder="Not recorded"
+              />
+            </View>
+          ))}
+        </View>}
       </View>
 
       {/* Symptoms */}
@@ -377,61 +564,90 @@ export default function AssessmentScreen() {
 
   const renderHistory = () => (
     <ScrollView showsVerticalScrollIndicator={false}>
-      {pastAssessments.length > 0 && <TouchableOpacity style={styles.reportButton} onPress={() => shareAssessmentReport(pastAssessments)}><Ionicons name="download-outline" size={20} color="#f08080" /><Text style={styles.reportButtonText}>Share full assessment history PDF</Text></TouchableOpacity>}
-      {pastAssessments.length === 0 ? (
+      {hasClinicalRecordAccess && (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Patient records</Text>
+          <View style={styles.stageOptions}>
+            <TouchableOpacity style={[styles.symptomChip, !selectedPatientId && styles.symptomChipSelected]} onPress={() => setSelectedPatientId('')}>
+              <Text style={[styles.symptomText, !selectedPatientId && styles.symptomTextSelected]}>All patients</Text>
+            </TouchableOpacity>
+            {patients.map(patient => (
+              <TouchableOpacity key={patient.id} style={[styles.symptomChip, selectedPatientId === patient.id && styles.symptomChipSelected]} onPress={() => setSelectedPatientId(patient.id)}>
+                <Text style={[styles.symptomText, selectedPatientId === patient.id && styles.symptomTextSelected]}>{patient.name}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+      )}
+      {stageRiskSummaries.length > 0 && (
+        <View style={styles.historyCard}>
+          <Text style={styles.factorsTitle}>Longitudinal screening by pregnancy stage</Text>
+          {selectedPatientId
+            ? <Text style={styles.factorText}>Highest recorded screening level across available stages: {getHighestScreeningLevel(visibleAssessments).toUpperCase()}</Text>
+            : hasClinicalRecordAccess && <Text style={styles.factorText}>Showing screening summaries for {new Set(visibleAssessments.map(record => record.userId)).size} patient(s).</Text>}
+          <Text style={styles.categoryNote}>Historical rule-based screening only, not a diagnosis or maternal-mortality prediction. Missing stages mean missing data, not low risk. Distinct pregnancy episodes are not identified; review dates if records may span multiple pregnancies.</Text>
+          <TouchableOpacity style={styles.reportButton} onPress={handleShareStageRiskSummary}>
+            <Ionicons name="download-outline" size={20} color="#f08080" />
+            <Text style={styles.reportButtonText}>Share stage risk summary PDF</Text>
+          </TouchableOpacity>
+          {stageRiskSummaries.map(summary => (
+            <View key={`${summary.userId}-${summary.stage}`} style={styles.stageSummaryCard}>
+              {hasClinicalRecordAccess && <Text style={styles.factorsTitle}>{patientLabel(summary.userId)} · overall highest: {getHighestScreeningLevel(visibleAssessments.filter(record => record.userId === summary.userId)).toUpperCase()}</Text>}
+              <Text style={styles.factorText}>{summary.stage}: {summary.highestScreeningLevel.toUpperCase()} highest recorded ({summary.latestScreeningLevel} latest), {summary.assessmentCount} assessment{summary.assessmentCount === 1 ? '' : 's'}</Text>
+              {summary.postpartumDays.length > 0 && <Text style={styles.factorText}>Postpartum day(s): {summary.postpartumDays.join(', ')}</Text>}
+              {summary.observedVitals.length > 0 && <Text style={styles.factorText}>Observed vital ranges: {summary.observedVitals.map(item => `${item.label} ${item.minimum === item.maximum ? item.minimum : `${item.minimum}-${item.maximum}`} ${item.unit} (${item.readings})`).join('; ')}</Text>}
+              <Text style={styles.factorText}>Recorded factors: {summary.factors.join('; ') || 'None recorded'}</Text>
+              <Text style={styles.factorText}>Symptoms: {summary.symptoms.join('; ') || 'None recorded'}</Text>
+              <Text style={styles.factorText}>Previous pregnancy/birth history: {summary.previousPregnancyHistory.join('; ') || 'None recorded'}</Text>
+              <Text style={styles.categoryNote}>Latest assessment: {new Date(summary.latestAssessmentAt).toLocaleString()}</Text>
+            </View>
+          ))}
+        </View>
+      )}
+      {hasClinicalRecordAccess && !selectedPatientId && visibleAssessments.length > 0 && (
+        <TouchableOpacity style={styles.reportButton} onPress={() => handleShareAssessmentHistory(visibleAssessments, 'All clinical assessment records')}>
+          <Ionicons name="download-outline" size={20} color="#f08080" />
+          <Text style={styles.reportButtonText}>Share all patient assessment records PDF</Text>
+        </TouchableOpacity>
+      )}
+      {!hasClinicalRecordAccess && visibleAssessments.length > 0 && (
+        <TouchableOpacity style={styles.reportButton} onPress={() => handleShareAssessmentHistory(visibleAssessments, user?.name || 'Patient')}>
+          <Ionicons name="download-outline" size={20} color="#f08080" />
+          <Text style={styles.reportButtonText}>Share full assessment history PDF</Text>
+        </TouchableOpacity>
+      )}
+      {hasClinicalRecordAccess && selectedPatientId && visibleAssessments.length > 0 && (
+        <TouchableOpacity style={styles.reportButton} onPress={() => handleShareAssessmentHistory(visibleAssessments, patientLabel(selectedPatientId))}>
+          <Ionicons name="download-outline" size={20} color="#f08080" />
+          <Text style={styles.reportButtonText}>Share this patient’s assessment history PDF</Text>
+        </TouchableOpacity>
+      )}
+      {visibleAssessments.length === 0 ? (
         <View style={styles.emptyState}>
           <Ionicons name="document-text-outline" size={64} color="#ccc" />
           <Text style={styles.emptyStateTitle}>No Assessment History</Text>
-          <Text style={styles.emptyStateText}>Your past assessments will appear here</Text>
+          <Text style={styles.emptyStateText}>{selectedPatientId ? 'No assessments are available for this patient.' : 'Past assessments will appear here.'}</Text>
         </View>
       ) : (
-        pastAssessments.map((assessment) => (
-          <View key={assessment.id} style={styles.historyCard}>
+        visibleAssessments.map((assessment, index) => (
+          <View key={assessment.id || `${assessment.userId}-${assessment.timestamp}-${index}`} style={styles.historyCard}>
+            {hasClinicalRecordAccess && <Text style={styles.factorsTitle}>{patientLabel(assessment.userId)}</Text>}
             <View style={styles.historyHeader}>
-              <Text style={styles.historyDate}>
-                {new Date(assessment.timestamp).toLocaleDateString()}
-              </Text>
+              <Text style={styles.historyDate}>{new Date(assessment.timestamp).toLocaleDateString()} · {getAssessmentStage(assessment)}{assessment.careStage === 'postpartum' && assessment.postpartumDay !== undefined ? ` · day ${assessment.postpartumDay}` : ''}</Text>
               <View style={[styles.riskBadge, { backgroundColor: getRiskColor(assessment.result.level) + '20' }]}>
-                <Text style={[styles.riskBadgeText, { color: getRiskColor(assessment.result.level) }]}>
-                  {assessment.result.level.toUpperCase()}
-                </Text>
+                <Text style={[styles.riskBadgeText, { color: getRiskColor(assessment.result.level) }]}>{assessment.result.level.toUpperCase()}</Text>
               </View>
-              <TouchableOpacity onPress={() => shareAssessmentReport([assessment])} accessibilityLabel="Share assessment PDF"><Ionicons name="download-outline" size={20} color="#f08080" /></TouchableOpacity>
+              <TouchableOpacity onPress={() => handleShareAssessmentHistory([assessment], patientLabel(assessment.userId))} accessibilityLabel="Share assessment PDF"><Ionicons name="download-outline" size={20} color="#f08080" /></TouchableOpacity>
             </View>
             <View style={styles.historyStats}>
-              <View style={styles.stat}>
-                <Text style={styles.statLabel}>Risk Score</Text>
-                <Text style={styles.statValue}>{assessment.result.score}</Text>
-              </View>
-              <View style={styles.stat}>
-                <Text style={styles.statLabel}>Health Score</Text>
-                <Text style={styles.statValue}>{getHealthScore(assessment.result.score)}</Text>
-              </View>
-              <View style={styles.stat}>
-                <Text style={styles.statLabel}>Confidence</Text>
-                <Text style={styles.statValue}>{Math.round(assessment.result.confidence * 100)}%</Text>
-              </View>
+              <View style={styles.stat}><Text style={styles.statLabel}>Risk Score</Text><Text style={styles.statValue}>{assessment.result.score}</Text></View>
+              <View style={styles.stat}><Text style={styles.statLabel}>Health Score</Text><Text style={styles.statValue}>{getHealthScore(assessment.result.score)}</Text></View>
+              <View style={styles.stat}><Text style={styles.statLabel}>Confidence</Text><Text style={styles.statValue}>{Math.round(assessment.result.confidence * 100)}%</Text></View>
             </View>
-            {assessment.result.factors && assessment.result.factors.length > 0 && (
-              <View style={styles.factorsSection}>
-                <Text style={styles.factorsTitle}>Key Risk Factors:</Text>
-                {assessment.result.factors.map((factor, index) => (
-                  <Text key={index} style={styles.factorText}>• {factor}</Text>
-                ))}
-              </View>
-            )}
-            {assessment.result.vitalContributions && assessment.result.vitalContributions.length > 0 && (
-              <View style={styles.factorsSection}>
-                <Text style={styles.factorsTitle}>Vital drivers:</Text>
-                {assessment.result.vitalContributions.map((item) => (
-                  <Text key={item.feature} style={styles.factorText}>{item.label}: +{item.contribution} ({item.value} {item.unit})</Text>
-                ))}
-              </View>
-            )}
+            {assessment.result.factors && assessment.result.factors.length > 0 && <View style={styles.factorsSection}><Text style={styles.factorsTitle}>Key Risk Factors:</Text>{assessment.result.factors.map((factor, index) => <Text key={index} style={styles.factorText}>• {factor}</Text>)}</View>}
+            {assessment.result.vitalContributions && assessment.result.vitalContributions.length > 0 && <View style={styles.factorsSection}><Text style={styles.factorsTitle}>Vital drivers:</Text>{assessment.result.vitalContributions.map(item => <Text key={item.feature} style={styles.factorText}>{item.label}: +{item.contribution} ({item.value} {item.unit})</Text>)}</View>}
             <Text style={styles.factorText}>{assessment.result.alertStatus || 'Routine Monitoring'}{assessment.result.deltaRisk !== null && assessment.result.deltaRisk !== undefined ? ` | Risk change: ${assessment.result.deltaRisk > 0 ? '+' : ''}${assessment.result.deltaRisk}` : ' | Baseline observation'}</Text>
-            {assessment.result.riskCategories?.map((category) => (
-              <Text key={category.name} style={styles.factorText}>{category.name}: {category.evidence.join('; ')}</Text>
-            ))}
+            {assessment.result.riskCategories?.map(category => <Text key={category.name} style={styles.factorText}>{category.name}: {category.evidence.join('; ')}</Text>)}
           </View>
         ))
       )}
@@ -448,6 +664,10 @@ export default function AssessmentScreen() {
           <View style={[styles.riskLevel, { backgroundColor: getRiskColor(riskResult.result.level) }]}>
             <Text style={styles.riskLevelText}>{riskResult.result.level.toUpperCase()} RISK</Text>
           </View>
+        </View>
+        <View style={styles.infoCard}>
+          <Text style={styles.infoTitle}>{riskResult.careStage === 'postpartum' ? `Postpartum care${riskResult.postpartumDay !== undefined ? ` · day ${riskResult.postpartumDay}` : ''}` : riskResult.careStage === 'delivery' ? `Delivery care${riskResult.pregnancyWeek ? ` · week ${riskResult.pregnancyWeek}` : ''}` : riskResult.pregnancyWeek ? `${getAssessmentStage(riskResult)} · week ${riskResult.pregnancyWeek}` : 'Pregnancy stage not recorded'}</Text>
+          <Text style={styles.infoText}>This is a rule-based screening result, not a diagnosis or maternal-mortality prediction. Review it with a qualified health professional.</Text>
         </View>
 
         <View style={styles.scoresContainer}>
@@ -812,6 +1032,11 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 8,
   },
+  stageOptions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
   symptomChip: {
     backgroundColor: '#fff',
     borderWidth: 1,
@@ -876,6 +1101,25 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.1,
     shadowRadius: 4,
     elevation: 3,
+  },
+  infoCard: {
+    backgroundColor: '#fffaf5',
+    padding: 12,
+    borderRadius: 10,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: '#f0e0d0',
+  },
+  infoTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#343434',
+    marginBottom: 6,
+  },
+  infoText: {
+    fontSize: 13,
+    color: '#666',
+    lineHeight: 19,
   },
   resultHeader: {
     flexDirection: 'row',
@@ -1006,6 +1250,14 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.05,
     shadowRadius: 2,
     elevation: 2,
+  },
+  stageSummaryCard: {
+    backgroundColor: '#fffaf5',
+    marginTop: 12,
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#f0e0d0',
   },
   historyHeader: {
     flexDirection: 'row',
